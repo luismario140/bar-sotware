@@ -61,9 +61,17 @@ public class LocalApiFilter extends OncePerRequestFilter {
             return;
         }
         if (path.startsWith("/api/") && !health && !OPEN_SESSION_PATHS.contains(path) &&
+                !(request.getMethod().equals("GET") && path.equals("/api/products/appearance")) &&
                 sessions.current(request).isEmpty()) {
             reject(response, 401, "UNAUTHENTICATED", "Inicia sesión para continuar.");
             return;
+        }
+        if (sessions.isSeller(request) && path.startsWith("/api/") && !health && !path.equals("/api/auth/session") && !path.equals("/api/auth/logout")) {
+            String method = request.getMethod();
+            boolean allowed = method.equals("GET") && (path.equals("/api/products/sales") || path.equals("/api/products/appearance") || path.equals("/api/products") || path.equals("/api/products/categories") || path.equals("/api/products/accounts") || path.matches("/api/products/[0-9a-f-]+/image"))
+                    || method.equals("POST") && (path.equals("/api/products/sales") || path.equals("/api/products/accounts")
+                        || path.matches("/api/products/sales/[0-9a-f-]{36}/void"));
+            if (!allowed) { reject(response, 403, "FORBIDDEN", "Esta operación requiere acceso de administrador."); return; }
         }
         chain.doFilter(request, response);
     }

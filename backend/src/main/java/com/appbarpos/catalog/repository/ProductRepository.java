@@ -18,6 +18,30 @@ public class ProductRepository {
 
     public ProductRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
+    public List<String> categories() {
+        return jdbc.queryForList("SELECT name FROM catalog_category ORDER BY name COLLATE NOCASE", String.class);
+    }
+    public void addCategory(String name, String normalized) {
+        jdbc.update("INSERT INTO catalog_category (name, normalized_name) VALUES (?, ?)", name, normalized);
+    }
+    public void deleteCategory(String name) { jdbc.update("DELETE FROM catalog_category WHERE name = ?", name); }
+    public record InventoryMovement(String id, String kind, long quantity, long occurredAt, String product, String actor) { }
+    public List<InventoryMovement> inventoryMovements() {
+        return inventoryMovements(null, null, null);
+    }
+    public List<InventoryMovement> inventoryMovements(String kind, Long beforeTime, String beforeId) {
+        String filter = kind == null ? "" : " WHERE m.kind = ?" + (beforeTime == null ? "" : " AND (m.occurred_at < ? OR (m.occurred_at = ? AND m.id < ?))");
+        Object[] args = kind == null ? new Object[] {} : beforeTime == null ? new Object[] {kind} : new Object[] {kind, beforeTime, beforeTime, beforeId};
+        var mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+        return jdbc.query("SELECT m.id, m.kind, m.quantity, m.occurred_at, m.result_json, m.performed_by, s.result_json AS sale_json FROM inventory_movement m LEFT JOIN inventory_sale s ON s.operation_id=m.sale_id" + filter + (kind == null ? " WHERE " : " AND ") + "NOT EXISTS (SELECT 1 FROM sale_void WHERE sale_id=m.sale_id)" + " ORDER BY m.occurred_at DESC, m.id DESC LIMIT " + (kind == null ? 200 : 500), (rs, row) -> {
+            var product = mapper.readValue(rs.getString("result_json"), Product.class);
+            var sale = rs.getString("sale_json");
+            String actor = rs.getString("performed_by");
+            if (actor == null && sale != null) actor = mapper.readValue(sale, com.appbarpos.catalog.domain.SaleReceipt.class).performedBy();
+            return new InventoryMovement(rs.getString("id"), rs.getString("kind"), rs.getLong("quantity"), rs.getLong("occurred_at"), product.name(), actor);
+        }, args);
+    }
+
     private Product map(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
         return new Product(rs.getString("id"), rs.getString("name"), rs.getString("category"), rs.getBoolean("active"),
                 rs.getInt("version"), nullableLong(rs, "unit_price"),
@@ -78,13 +102,33 @@ public class ProductRepository {
                 (rs, row) -> new Operation(rs.getString(1), rs.getString(2)), id, id, id, id, id, id).stream().findFirst();
     }
 
-    public void sale(String operation, long administrator, String hash, long total, String result, long now) {
-        jdbc.update("INSERT INTO inventory_sale VALUES (?, ?, ?, ?, ?, ?)", operation, administrator, hash, total, result, now);
+    public void sale(String operation, long administrator, String hash, long total, String result, long now, Long sellerId) {
+        jdbc.update("INSERT INTO inventory_sale VALUES (?, ?, ?, ?, ?, ?, ?)", operation, administrator, hash, total, result, now, sellerId);
     }
 
-    public List<String> sales(int page) {
-        return jdbc.query("SELECT result_json FROM inventory_sale ORDER BY occurred_at DESC, operation_id DESC LIMIT 21 OFFSET ?",
-                (rs, row) -> rs.getString(1), page * 20);
+    public List<String> sales(int page, Long sellerId, long start, long end) {
+        String scope = sellerId == null ? "" : " AND seller_id=? AND occurred_at>=? AND occurred_at<?";
+        Object[] args = sellerId == null ? new Object[]{page * 20} : new Object[]{sellerId, start, end, page * 20};
+        return jdbc.queryForList("SELECT result_json FROM inventory_sale s WHERE NOT EXISTS " +
+                "(SELECT 1 FROM sale_void WHERE sale_id=s.operation_id)" + scope +
+                " ORDER BY occurred_at DESC, operation_id DESC LIMIT 21 OFFSET ?", String.class, args);
+    }
+
+    public boolean sellerSale(String id, long sellerId, long start, long end) {
+        return jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM inventory_sale WHERE operation_id=? " +
+                "AND seller_id=? AND occurred_at>=? AND occurred_at<?)", Boolean.class, id, sellerId, start, end);
+    }
+
+    public boolean voidSale(String id, long admin, long now, Long sellerId) {
+        return jdbc.update("INSERT INTO sale_void (sale_id, administrator_id, occurred_at, seller_id) " +
+                "SELECT operation_id, ?, ?, ? FROM inventory_sale WHERE operation_id=? " +
+                "ON CONFLICT(sale_id) DO NOTHING", admin, now, sellerId, id) == 1;
+    }
+
+    public record SoldItem(String product, long quantity) {}
+    public List<SoldItem> soldItems(String sale) {
+        return jdbc.query("SELECT product_id, quantity FROM inventory_movement WHERE sale_id=? AND kind='SALE'",
+                (rs, row) -> new SoldItem(rs.getString(1), rs.getLong(2)), sale);
     }
 
     public List<String> accounts() {
@@ -120,8 +164,12 @@ public class ProductRepository {
 
     public void movement(String operation, String product, String sale, long administrator, String kind, long quantity,
                          String hash, String before, String after, long now) {
-        jdbc.update("INSERT INTO inventory_movement VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                UUID.randomUUID().toString(), operation, product, sale, administrator, kind, quantity, hash, before, after, now);
+        movement(operation, product, sale, administrator, kind, quantity, hash, before, after, now, null);
+    }
+    public void movement(String operation, String product, String sale, long administrator, String kind, long quantity,
+                         String hash, String before, String after, long now, String actor) {
+        jdbc.update("INSERT INTO inventory_movement (id, operation_id, product_id, sale_id, administrator_id, kind, quantity, request_hash, before_json, result_json, occurred_at, performed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                UUID.randomUUID().toString(), operation, product, sale, administrator, kind, quantity, hash, before, after, now, actor);
     }
 
     public boolean imageReferenced(String id) {
