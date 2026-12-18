@@ -1,3 +1,4 @@
+import { useAppName } from './Appearance'
 import { useEffect, useState } from 'react'
 import type { AppInfo } from '../services/system'
 
@@ -6,6 +7,7 @@ const backupDate = new Intl.DateTimeFormat('es-CO', {
 })
 
 export function AppFooter({ className = '' }: { className?: string }) {
+  const appName = useAppName()
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [failed, setFailed] = useState(false)
   const desktop = Boolean(window.appbarpos)
@@ -29,7 +31,7 @@ export function AppFooter({ className = '' }: { className?: string }) {
   const timestamp = info?.lastBackupAt ? new Date(info.lastBackupAt) : null
   const validDate = timestamp && !Number.isNaN(timestamp.getTime()) ? timestamp : null
   return <footer className={`sidebar-footer ${className}`.trim()}>
-    <div className="footer-version">AppBarPOS <span>{info ? `v${info.version}` : !desktop ? '· Web' : failed ? '· Versión no disponible' : '· Consultando versión…'}</span></div>
+    <div className="footer-version">{appName} <span>{info ? `v${info.version}` : !desktop ? '· Web' : failed ? '· Versión no disponible' : '· Consultando versión…'}</span></div>
     <p className="footer-credit">Desarrollada por <strong>Mario Dev</strong></p>
     <div className="footer-backup">
       <span>Último respaldo de datos</span>

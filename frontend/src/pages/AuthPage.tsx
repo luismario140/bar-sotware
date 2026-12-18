@@ -1,3 +1,4 @@
+import { Logo, useAppName } from '../components/Appearance'
 import { PinField } from '../components/PinField'
 import { UsernameField } from '../components/UsernameField'
 import { RecoveryForm } from '../components/RecoveryForm'
@@ -10,6 +11,7 @@ import { AuthError, authRequest, type AuthState } from '../services/auth'
 interface Props { configured: boolean; message: string; onAuthenticated: (state: AuthState) => void; onConfigured: () => void }
 
 export function AuthPage({ configured, message, onAuthenticated, onConfigured }: Props) {
+  const appName = useAppName()
   const [username, setUsername] = useState('')
   const [pin, setPin] = useState('')
   const [confirmation, setConfirmation] = useState('')
@@ -38,8 +40,8 @@ export function AuthPage({ configured, message, onAuthenticated, onConfigured }:
 
   return (
     <main className="access-layout">
-      <section className="access-story" aria-label="AppBarPOS">
-        <div className="brand"><span className="brand-icon">A</span>AppBarPOS</div>
+      <section className="access-story" aria-label={appName}>
+        <div className="brand"><Logo />{appName}</div>
         <div className="access-intro"><p className="eyebrow">TU BAR, EN TUS MANOS</p>
           <h1>Un lugar para<br />organizar tu negocio.</h1>
           <p>Accede a tu espacio de administración desde este equipo.</p>

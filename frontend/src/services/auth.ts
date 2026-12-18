@@ -3,8 +3,9 @@ export interface AuthState {
   authenticated: boolean
   username: string | null
   recoveryEmail?: string | null
+  role?: 'ADMIN' | 'SELLER' | null
 }
-export type AuthOperation = 'session' | 'setup' | 'login' | 'logout' | 'credentials' | 'recovery-request' | 'recovery-reset'
+export type AuthOperation = 'session' | 'setup' | 'login' | 'logout' | 'credentials' | 'recovery-request' | 'recovery-reset' | 'seller' | 'sellers' | 'seller-disable' | 'seller-enable' | 'seller-delete'
 export interface ApiReply { ok: boolean; status: number; body: unknown }
 export class AuthError extends Error {
   constructor(public code: string, message: string, public retryAfterSeconds = 0) { super(message) }
@@ -17,7 +18,7 @@ export async function authRequest<T>(operation: AuthOperation, payload?: Record<
       reply = await window.appbarpos.auth(operation, payload)
     } else {
       const response = await fetch(`/api/auth/${operation}`, {
-        method: operation === 'session' ? 'GET' : 'POST',
+        method: operation === 'session' || operation === 'sellers' ? 'GET' : 'POST',
         credentials: 'same-origin', cache: 'no-store',
         headers: payload ? { 'Content-Type': 'application/json' } : {},
         body: payload ? JSON.stringify(payload) : undefined,

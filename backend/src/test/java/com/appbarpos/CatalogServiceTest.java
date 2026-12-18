@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.appbarpos.catalog.api.ProductCommands;
 import com.appbarpos.catalog.application.CatalogException;
 import com.appbarpos.catalog.application.ProductService;
+import com.appbarpos.catalog.domain.Product;
 import com.appbarpos.catalog.infrastructure.ProductImages;
 import com.appbarpos.catalog.repository.ProductRepository;
 import com.appbarpos.infrastructure.database.DatabaseConfiguration;
@@ -44,12 +45,222 @@ class CatalogServiceTest {
         jdbc.update("INSERT INTO administrator (id, username, pin_hash, created_at, updated_at) VALUES (1, 'catalog-test', ?, 0, 0)",
                 new PinHashConfiguration().pinEncoder().encode("001234"));
         service = new ProductService(new ProductRepository(jdbc), new ProductImages(paths), new DataSourceTransactionManager(source), Clock.systemUTC());
+        for (String name : com.appbarpos.catalog.domain.CatalogCategories.ALL) {
+            if (!service.categories().contains(name)) service.createCategory(name);
+        }
+    }
+
+    @Test
+    void voidRestoresOnlySoldStockOnceAndSellerHistoryUsesBogotaDay() throws Exception {
+        var drink = drink("Cerveza", "Cervezas", "5000", 4);
+        var flavor = michelada("Mango");
+        var paths = new AppDataPaths(root.toString());
+        var beforeMidnight = new ProductService(new ProductRepository(jdbc), new ProductImages(paths),
+                new DataSourceTransactionManager(source), Clock.fixed(java.time.Instant.parse("2026-01-02T04:59:59Z"), java.time.ZoneOffset.UTC));
+        var sale = beforeMidnight.checkout(new ProductCommands.Checkout(UUID.randomUUID().toString(), java.util.List.of(
+                micheladaLine(flavor, drink, true, 1200000), micheladaLine(flavor, null, false, 800000),
+                new ProductCommands.SaleLine(drink.id(), drink.version(), java.math.BigDecimal.ONE))), 1, "Ana", 5L);
+        assertThat(beforeMidnight.sales(0, 5L).sales()).containsExactly(sale);
+        assertThat(beforeMidnight.sales(0, 6L).sales()).isEmpty();
+        var midnight = new ProductService(new ProductRepository(jdbc), new ProductImages(paths),
+                new DataSourceTransactionManager(source), Clock.fixed(java.time.Instant.parse("2026-01-02T05:00:00Z"), java.time.ZoneOffset.UTC));
+        assertThat(midnight.sales(0, 5L).sales()).isEmpty();
+        assertThat(midnight.sales(0).sales()).containsExactly(sale);
+        assertThat(service.find(drink.id()).quantityRemaining()).isEqualTo(2);
+        assertThatThrownBy(() -> midnight.voidSale(sale.id(), 1, 5L)).isInstanceOf(CatalogException.class)
+                .hasMessageContaining("tus ventas de hoy");
+        assertThat(service.find(drink.id()).quantityRemaining()).isEqualTo(2);
+        midnight.voidSale(sale.id(), 1, null);
+        assertThatThrownBy(() -> service.voidSale(sale.id(), 1, null)).isInstanceOf(CatalogException.class);
+        assertThat(service.find(drink.id()).quantityRemaining()).isEqualTo(4);
+        assertThat(service.find(drink.id()).quantitySold()).isZero();
+        assertThat(service.find(flavor.id()).quantityRemaining()).isZero();
+        assertThat(service.sales(0).sales()).isEmpty();
+        assertThat(service.inventoryMovements()).isEmpty();
     }
 
     @AfterEach void close() { if (source != null) source.close(); }
 
+    @Test
+    void openAccountKeepsOriginalSellerWhenAnotherUserUpdatesIt() throws Exception {
+        var product = service.save(null, new ProductCommands.Save(UUID.randomUUID().toString(), null,
+                "Agua", "Cervezas", true, "5000", null, null, false, 0L, 5L), 1);
+        var opened = service.saveAccount(new ProductCommands.SaveAccount(UUID.randomUUID().toString(), null, null,
+                "EFECTIVO", "Mesa", java.util.List.of(new ProductCommands.SaleLine(product.id(), product.version(), java.math.BigDecimal.ONE))), 1, "Vendedor");
+        assertThat(opened.openedBy()).isEqualTo("Vendedor");
+        var current = service.find(product.id());
+        var updated = service.saveAccount(new ProductCommands.SaveAccount(UUID.randomUUID().toString(), opened.id(), opened.version(),
+                "EFECTIVO", "Mesa", java.util.List.of(new ProductCommands.SaleLine(product.id(), current.version(), java.math.BigDecimal.ONE))), 1, "Otro");
+        assertThat(updated.openedBy()).isEqualTo("Vendedor");
+        assertThat(service.accounts()).singleElement().satisfies(account -> assertThat(account.openedBy()).isEqualTo("Vendedor"));
+    }
+
     ProductCommands.Save input(String operation, Integer version, String name, String unit, String shot, String image, boolean remove) {
         return new ProductCommands.Save(operation, version, name, "Cervezas", true, unit, shot, image, remove);
+    }
+
+    Product michelada(String name) throws Exception {
+        return service.save(null, new ProductCommands.Save(UUID.randomUUID().toString(), null, name,
+                "Micheladas", true, null, null, null, false, 0L, 0L), 1);
+    }
+
+    Product drink(String name, String category, String price, long quantity) throws Exception {
+        return service.save(null, new ProductCommands.Save(UUID.randomUUID().toString(), null, name,
+                category, true, price, null, null, false, 0L, quantity), 1);
+    }
+
+    ProductCommands.SaleLine micheladaLine(Product flavor, Product beverage, boolean hasFruit, long unitPriceMinor) {
+        return new ProductCommands.SaleLine(flavor.id(), flavor.version(), java.math.BigDecimal.ONE,
+                UUID.randomUUID().toString(), hasFruit, beverage == null ? null : beverage.id(),
+                beverage == null ? null : beverage.version(), unitPriceMinor);
+    }
+
+    @Test
+    void ordinaryProductWithoutUnitPriceReturnsValidationError() throws Exception {
+        var product = service.save(null, new ProductCommands.Save(UUID.randomUUID().toString(), null,
+                "Solo shot", "Cervezas", true, null, "5500", null, false, 0L, 1L), 1);
+        var line = new ProductCommands.SaleLine(product.id(), product.version(), java.math.BigDecimal.ONE);
+        var sale = new ProductCommands.Checkout(UUID.randomUUID().toString(), java.util.List.of(line));
+        assertThatThrownBy(() -> service.checkout(sale, 1)).isInstanceOf(CatalogException.class)
+                .hasMessageContaining("precio por unidad");
+    }
+
+    @Test
+    void micheladasSupportDifferentOptionsAndPricesAndOnlyConsumeSelectedDrinks() throws Exception {
+        var flavor = michelada("Clásica");
+        var beer = drink("Cerveza", "Cervezas", "5000", 3);
+        var soda = drink("Soda", "Bebidas sin alcohol - energizantes", "4000", 2);
+        assertThat(flavor.unitPriceMinor()).isNull();
+        assertThat(flavor.quantityRemaining()).isZero();
+        assertThatThrownBy(() -> service.restock(flavor.id(), new ProductCommands.Restock(UUID.randomUUID().toString(),
+                flavor.version(), java.math.BigDecimal.ONE), 1)).isInstanceOf(CatalogException.class);
+        assertThatThrownBy(() -> service.save(flavor.id(), new ProductCommands.Save(UUID.randomUUID().toString(),
+                flavor.version(), "Clásica", "Micheladas", true, "1000", null, null, false, 0L, 0L), 1))
+                .isInstanceOf(CatalogException.class);
+        var command = new ProductCommands.Checkout(UUID.randomUUID().toString(), java.util.List.of(
+                micheladaLine(flavor, beer, true, 1_200_000),
+                micheladaLine(flavor, soda, false, 1_500_000),
+                micheladaLine(flavor, null, true, 900_000)), "EFECTIVO", null, null, null);
+
+        var receipt = service.checkout(command, 1);
+
+        assertThat(receipt.totalMinor()).isEqualTo(3_600_000);
+        assertThat(receipt.lines()).hasSize(3);
+        assertThat(receipt.lines()).extracting(com.appbarpos.catalog.domain.SaleReceipt.Line::lineId).doesNotHaveDuplicates();
+        assertThat(receipt.lines()).extracting(com.appbarpos.catalog.domain.SaleReceipt.Line::hasFruit)
+                .containsExactly(true, false, true);
+        assertThat(receipt.lines()).extracting(line -> line.beverage() == null ? "sin bebida" : line.beverage().name())
+                .containsExactly("Cerveza", "Soda", "sin bebida");
+        assertThat(receipt.lines()).extracting(com.appbarpos.catalog.domain.SaleReceipt.Line::unitPriceMinor)
+                .containsExactly(1_200_000L, 1_500_000L, 900_000L);
+        assertThat(service.find(beer.id()).quantityRemaining()).isEqualTo(2);
+        assertThat(service.find(soda.id()).quantityRemaining()).isEqualTo(1);
+        assertThat(service.find(flavor.id()).quantityRemaining()).isZero();
+        assertThat(service.find(flavor.id()).quantitySold()).isZero();
+        assertThat(service.checkout(command, 1)).isEqualTo(receipt);
+        assertThat(service.find(beer.id()).quantityRemaining()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM inventory_movement WHERE kind = 'SALE'", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void micheladaDrinkStockIsValidatedBeforeAnySaleChanges() throws Exception {
+        var flavor = michelada("Mango");
+        var drink = drink("Cerveza", "Cervezas", "5000", 1);
+        var command = new ProductCommands.Checkout(UUID.randomUUID().toString(), java.util.List.of(
+                micheladaLine(flavor, drink, true, 1_200_000),
+                micheladaLine(flavor, drink, false, 1_300_000)), "EFECTIVO", null, null, null);
+
+        assertThatThrownBy(() -> service.checkout(command, 1)).isInstanceOf(CatalogException.class);
+        assertThat(service.find(drink.id()).quantityRemaining()).isEqualTo(1);
+        assertThat(service.find(drink.id()).quantitySold()).isZero();
+        assertThat(service.find(flavor.id()).quantityRemaining()).isZero();
+        assertThat(service.sales(0).sales()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM inventory_movement", Integer.class)).isZero();
+    }
+
+    @Test
+    void micheladaFlavorWithWhitespaceCategoryDoesNotRequireInventory() throws Exception {
+        var flavor = michelada("Frutos rojos");
+        jdbc.update("UPDATE product SET category = ? WHERE id = ?", " Micheladas ", flavor.id());
+        var currentFlavor = service.find(flavor.id());
+        var line = micheladaLine(currentFlavor, null, true, 1_200_000);
+
+        var account = service.saveAccount(new ProductCommands.SaveAccount(UUID.randomUUID().toString(), null, null,
+                "EFECTIVO", "Mesa 1", java.util.List.of(line)), 1);
+
+        assertThat(account.lines()).hasSize(1);
+        assertThat(service.find(flavor.id()).quantityRemaining()).isZero();
+        assertThat(service.find(flavor.id()).quantitySold()).isZero();
+    }
+
+    @Test
+    void micheladaOnlyAcceptsBeveragesFromTheTwoFixedCategories() throws Exception {
+        var flavor = michelada("Mango");
+        var spirit = drink("Tequila", "Tequilas", "5000", 3);
+        var line = micheladaLine(flavor, spirit, true, 1_200_000);
+
+        assertThatThrownBy(() -> service.saveAccount(new ProductCommands.SaveAccount(UUID.randomUUID().toString(),
+                null, null, "EFECTIVO", "Mesa 1", java.util.List.of(line)), 1))
+                .isInstanceOf(CatalogException.class)
+                .hasMessageContaining("Cervezas");
+        assertThat(service.find(spirit.id()).quantityRemaining()).isEqualTo(3);
+        assertThat(service.find(flavor.id()).quantityRemaining()).isZero();
+    }
+
+    @Test
+    void micheladaDrinkReservationsSurviveAccountEditsCheckoutAndCancellation() throws Exception {
+        var flavor = michelada("Frutos rojos");
+        var beer = drink("Cerveza", "Cervezas", "5000", 5);
+        var soda = drink("Soda", "Bebidas sin alcohol - energizantes", "4000", 5);
+        var firstLine = micheladaLine(flavor, beer, true, 1_200_000);
+        var removedLine = micheladaLine(flavor, soda, false, 1_400_000);
+        var openCommand = new ProductCommands.SaveAccount(UUID.randomUUID().toString(), null, null, "EFECTIVO", "Mesa 1",
+                java.util.List.of(firstLine, removedLine));
+        var opened = service.saveAccount(openCommand, 1);
+
+        assertThat(service.saveAccount(openCommand, 1)).isEqualTo(opened);
+        assertThat(service.accounts()).containsExactly(opened);
+        assertThat(service.find(beer.id()).quantityRemaining()).isEqualTo(4);
+        assertThat(service.find(soda.id()).quantityRemaining()).isEqualTo(4);
+        assertThat(service.find(flavor.id()).quantityRemaining()).isZero();
+        assertThat(opened.totalMinor()).isEqualTo(2_600_000);
+
+        var changedLine = micheladaLine(service.find(flavor.id()), service.find(soda.id()), false, 1_700_000);
+        var noDrinkLine = micheladaLine(flavor, null, true, 900_000);
+        var saved = service.saveAccount(new ProductCommands.SaveAccount(UUID.randomUUID().toString(), opened.id(), opened.version(),
+                "TRANSFERENCIA", "Mesa 1", java.util.List.of(changedLine, noDrinkLine)), 1);
+        assertThat(service.find(beer.id()).quantityRemaining()).isEqualTo(5);
+        assertThat(service.find(soda.id()).quantityRemaining()).isEqualTo(4);
+        assertThat(saved.totalMinor()).isEqualTo(2_600_000);
+        assertThat(saved.lines()).extracting(line -> line.beverage() == null ? "sin bebida" : line.beverage().name())
+                .containsExactly("Soda", "sin bebida");
+
+        var checkoutLines = saved.lines().stream().map(line -> {
+            Product currentFlavor = service.find(line.product().id());
+            Product currentBeverage = line.beverage() == null ? null : service.find(line.beverage().id());
+            return new ProductCommands.SaleLine(currentFlavor.id(), currentFlavor.version(), java.math.BigDecimal.ONE,
+                    line.lineId(), line.hasFruit(), currentBeverage == null ? null : currentBeverage.id(),
+                    currentBeverage == null ? null : currentBeverage.version(), line.unitPriceMinor());
+        }).toList();
+        var checkout = new ProductCommands.Checkout(UUID.randomUUID().toString(), checkoutLines,
+                "TRANSFERENCIA", null, saved.id(), saved.version());
+        var receipt = service.checkout(checkout, 1);
+        assertThat(service.checkout(checkout, 1)).isEqualTo(receipt);
+        assertThat(service.accounts()).isEmpty();
+        assertThat(service.find(beer.id()).quantityRemaining()).isEqualTo(5);
+        assertThat(service.find(soda.id()).quantityRemaining()).isEqualTo(4);
+        assertThat(service.find(soda.id()).quantitySold()).isEqualTo(1);
+
+        var cancelLine = micheladaLine(service.find(flavor.id()), service.find(beer.id()), true, 1_000_000);
+        var cancelAccount = service.saveAccount(new ProductCommands.SaveAccount(UUID.randomUUID().toString(), null, null,
+                "EFECTIVO", null, java.util.List.of(cancelLine)), 1);
+        assertThat(service.find(beer.id()).quantityRemaining()).isEqualTo(4);
+        var cancel = new ProductCommands.CancelAccount(UUID.randomUUID().toString(), cancelAccount.id(), cancelAccount.version());
+        var cancellation = service.cancelAccount(cancel, 1);
+        assertThat(service.cancelAccount(cancel, 1)).isEqualTo(cancellation);
+        assertThat(service.find(beer.id()).quantityRemaining()).isEqualTo(5);
+        assertThat(service.find(beer.id()).quantitySold()).isZero();
+        assertThat(service.accounts()).isEmpty();
     }
 
     @Test

@@ -5,6 +5,15 @@ electron-builder.yml. deleteAppDataOnUninstall=false y la ruta externa de datos
 preservan el directorio del negocio; esto debe verificarse en Windows limpio en la
 fase de instalador. No hay hooks que borren o muevan la base.
 
+Una instalación nueva comienza sin usuarios, productos, cuentas ni ventas. Solo
+incluye las categorías fijas Micheladas, Cervezas y Bebidas sin alcohol - energizantes.
+El cliente configura su administrador y añade el inventario. Reinstalar o actualizar
+con una carpeta de datos existente conserva los datos del cliente.
+
+Prepara el runtime desde la raíz con `python installer/prepare-runtime.py` (Python 3.11+
+y una carpeta installer/runtime todavía inexistente). Compila el backend y el frontend
+antes de empaquetar. Usa Node 22.13+ para la comprobación con node:sqlite.
+
 Desde desktop/:
 
 ```powershell
@@ -19,13 +28,15 @@ resources/runtime/bin/java.exe y no el Java del sistema.
 
 desktop/scripts/verify-resources.cjs impide empaquetar si faltan componentes. El hook
 reside dentro de desktop porque Electron Builder exige que esté en su raíz de trabajo.
-En Fase 1 no se incorpora
-el runtime y no se entrega un instalador distribuible.
+Después del empaquetado, verify-package.cjs inicia el Java y el backend del paquete
+en una carpeta temporal aislada y comprueba la base recién creada antes de generar
+el instalador. Para repetir la prueba ejecuta `node installer/verify-packaged-backend.cjs`
+desde la raíz. Los scripts de prueba de ventas quedan fuera del instalador.
 
 Pendientes antes de distribuir:
 
 - Elegir distribución y versión de Java, revisar redistribución, licencia y avisos.
-- Automatizar preparación del runtime y verificar hash y arquitectura.
+- Confirmar la arquitectura del runtime. El script de preparación valida el SHA-256.
 - Si se reduce con jlink, comprobar módulos de Java y compatibilidad de SQLite.
   El procesamiento de imágenes del catálogo requiere java.desktop, además de las
   dependencias del backend. El JAR se instala como resources/backend/appbarpos-backend.jar.

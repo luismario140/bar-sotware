@@ -8,6 +8,15 @@ import java.util.Locale;
 public final class CatalogCategories {
     public static final List<String> ALL = List.of("Cervezas", "Aguardientes", "Rones", "Tequilas", "Whiskies",
             "Cócteles", "Bebidas sin alcohol - energizantes", "Bebidas preparadas mezclas");
+    public static boolean isMicheladaBeverage(String name) {
+        String key = normalize(name.strip());
+        return key.equals("cervezas") || key.equals("bebidas sin alcohol - energizantes");
+    }
+
+    public static boolean isFixed(String name) {
+        return normalize(name.strip()).equals("micheladas") || isMicheladaBeverage(name);
+    }
+
     private CatalogCategories() { }
 
     public static String require(String value) {

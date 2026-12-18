@@ -17,6 +17,27 @@ public class ProductController {
 
     @GetMapping
     public List<Product> list() { return service.list(); }
+    @GetMapping("/inventory-movements")
+    public List<com.appbarpos.catalog.repository.ProductRepository.InventoryMovement> inventoryMovements(HttpServletRequest request, @RequestParam(required = false) String kind, @RequestParam(required = false) Long beforeTime, @RequestParam(required = false) String beforeId) {
+        sessions.require(request);
+        if (kind == null && beforeTime == null && beforeId == null) return service.inventoryMovements();
+        if (!("RESTOCK".equals(kind) || "SALE".equals(kind)) || (beforeTime == null) != (beforeId == null) || (beforeTime != null && (beforeTime < 0 || !beforeId.matches("[0-9a-f-]{36}")))) throw com.appbarpos.catalog.application.CatalogException.invalid("Consulta de movimientos inválida.");
+        return service.inventoryMovements(kind, beforeTime, beforeId);
+    }
+    @GetMapping("/categories")
+    public List<String> categories() { return service.categories(); }
+    @PostMapping("/categories")
+    public List<String> createCategory(@RequestBody CategoryRequest input, HttpServletRequest request) {
+        sessions.require(request);
+        service.createCategory(input.name());
+        return service.categories();
+    }
+    @PostMapping("/categories/delete")
+    public List<String> deleteCategory(@RequestBody CategoryRequest input, HttpServletRequest request) {
+        sessions.require(request);
+        return service.deleteCategory(input.name());
+    }
+    public record CategoryRequest(String name) { }
     @PostMapping
     public ResponseEntity<Product> create(@RequestBody ProductCommands.Save input, HttpServletRequest request) throws Exception {
         return ResponseEntity.status(201).body(service.save(null, input, sessions.require(request).id()));
@@ -35,21 +56,32 @@ public class ProductController {
     }
     @PostMapping("/{id}/restock")
     public Product restock(@PathVariable String id, @RequestBody ProductCommands.Restock input, HttpServletRequest request) {
-        return service.restock(id, input, sessions.require(request).id());
+        return service.restock(id, input, sessions.require(request).id(), sessions.username(request));
     }
     @PostMapping("/sales")
     public com.appbarpos.catalog.domain.SaleReceipt checkout(@RequestBody ProductCommands.Checkout input, HttpServletRequest request) {
-        return service.checkout(input, sessions.require(request).id());
+        var admin = sessions.require(request);
+        var seller = sessions.currentSeller(request);
+        return service.checkout(input, admin.id(), seller.isPresent() ? seller.get().username() : admin.username(),
+                seller.isPresent() ? seller.get().id() : null);
+    }
+    @PostMapping("/sales/{id}/void")
+    public ResponseEntity<Void> voidSale(@PathVariable String id, HttpServletRequest request) {
+        var seller = sessions.currentSeller(request);
+        service.voidSale(id, sessions.require(request).id(), seller.isPresent() ? seller.get().id() : null);
+        return ResponseEntity.noContent().build();
     }
     @GetMapping("/sales")
-    public com.appbarpos.catalog.domain.SalesHistory sales(@RequestParam(defaultValue = "0") int page) {
-        return service.sales(page);
+    public com.appbarpos.catalog.domain.SalesHistory sales(@RequestParam(defaultValue = "0") int page, HttpServletRequest request) {
+        var seller = sessions.currentSeller(request);
+        sessions.require(request);
+        return service.sales(page, seller.isPresent() ? seller.get().id() : null);
     }
     @GetMapping("/accounts")
     public List<com.appbarpos.catalog.domain.OpenAccount> accounts() { return service.accounts(); }
     @PostMapping("/accounts")
     public com.appbarpos.catalog.domain.OpenAccount saveAccount(@RequestBody ProductCommands.SaveAccount input, HttpServletRequest request) {
-        return service.saveAccount(input, sessions.require(request).id());
+        return service.saveAccount(input, sessions.require(request).id(), sessions.username(request));
     }
     @GetMapping("/accounts/cancellations")
     public List<com.appbarpos.catalog.domain.AccountCancellation> cancellations() { return service.cancellations(); }

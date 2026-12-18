@@ -5,6 +5,8 @@ directories:
   output: ../installer/release
 files:
   - src/**/*.cjs
+  - '!src/smoke.cjs'
+  - '!src/catalog-smoke.cjs'
   - package.json
   - from: ../frontend/dist
     to: renderer
@@ -16,6 +18,7 @@ extraResources:
   - from: ../installer/runtime
     to: runtime
 beforePack: ./scripts/verify-resources.cjs
+afterPack: ./scripts/verify-package.cjs
 win:
   target:
     - target: nsis

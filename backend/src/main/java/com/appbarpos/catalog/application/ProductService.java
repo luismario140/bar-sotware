@@ -18,6 +18,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.http.HttpStatus;
@@ -40,6 +42,38 @@ public class ProductService {
     }
 
     public List<Product> list() { return repository.list(); }
+    public List<ProductRepository.InventoryMovement> inventoryMovements() { return repository.inventoryMovements(); }
+    public List<ProductRepository.InventoryMovement> inventoryMovements(String kind, Long beforeTime, String beforeId) { return repository.inventoryMovements(kind, beforeTime, beforeId); }
+    public List<String> categories() { return repository.categories(); }
+    public synchronized String createCategory(String raw) {
+        String name = text(raw, 60, false);
+        String normalized = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(java.util.Locale.ROOT);
+        if (repository.categories().stream().anyMatch(existing -> java.text.Normalizer.normalize(existing, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(java.util.Locale.ROOT).equals(normalized))) {
+            throw CatalogException.invalid("Ya existe una categoría con ese nombre.");
+        }
+        repository.addCategory(name, normalized);
+        return name;
+    }
+    public synchronized List<String> deleteCategory(String raw) {
+        String name = category(raw);
+        if (CatalogCategories.isFixed(name)) {
+            throw CatalogException.invalid("La categoría " + name + " es fija y no se puede eliminar.");
+        }
+        if (repository.list().stream().anyMatch(product -> product.category().equals(name))) {
+            throw CatalogException.invalid("No se puede eliminar una categoría que tiene productos. Muévelos o elimínalos primero.");
+        }
+        repository.deleteCategory(name);
+        return repository.categories();
+    }
+    private String category(String value) {
+        String key = java.text.Normalizer.normalize(value == null ? "" : value.strip(), java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(java.util.Locale.ROOT);
+        return repository.categories().stream().filter(name -> java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(java.util.Locale.ROOT).equals(key)).findFirst()
+                .orElseThrow(() -> CatalogException.invalid("Selecciona una categoría existente."));
+    }
     public List<OpenAccount> accounts() {
         return repository.accounts().stream().map(value -> json.readValue(value, OpenAccount.class)).toList();
     }
@@ -55,11 +89,11 @@ public class ProductService {
             AccountCancellation previousResult = replay(input.operationId(), hash, AccountCancellation.class);
             if (previousResult != null) return previousResult;
             var account = account(input.accountId(), input.expectedVersion());
-            var released = new ArrayList<Product>();
             long now = clock.millis();
-            for (var line : account.lines()) {
-                Product before = find(line.product().id());
-                Product after = withStock(before, before.quantitySold(), addQuantity(before.quantityRemaining(), line.quantity()));
+            var released = new ArrayList<Product>();
+            for (var reservation : reservations(account).entrySet()) {
+                Product before = find(reservation.getKey());
+                Product after = withStock(before, before.quantitySold(), addQuantity(before.quantityRemaining(), reservation.getValue()));
                 repository.save(after, false, now);
                 released.add(after);
             }
@@ -94,17 +128,142 @@ public class ProductService {
         return account == null ? null : account.lines().stream().filter(line -> line.product().id().equals(product)).findFirst().orElse(null);
     }
 
-    private void releaseRemoved(OpenAccount account, java.util.Set<String> kept) {
-        if (account == null) return;
+    private boolean isMichelada(Product product) {
+        return java.text.Normalizer.normalize(product.category().strip(), java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").equalsIgnoreCase("Micheladas");
+    }
+
+    private SaleReceipt.Line reservedProduct(OpenAccount account, String product) {
+        return account == null ? null : account.lines().stream()
+                .filter(line -> !isMichelada(line.product()) && line.product().id().equals(product))
+                .findFirst().orElse(null);
+    }
+
+    private Map<String, Long> reservations(OpenAccount account) {
+        var result = new LinkedHashMap<String, Long>();
+        if (account == null) return result;
         for (var line : account.lines()) {
-            if (!kept.contains(line.product().id())) {
-                var current = find(line.product().id());
-                repository.save(withStock(current, current.quantitySold(), addQuantity(current.quantityRemaining(), line.quantity())), false, clock.millis());
+            String inventoryProduct = isMichelada(line.product())
+                    ? line.beverage() == null ? null : line.beverage().id()
+                    : line.product().id();
+            if (inventoryProduct != null) {
+                result.merge(inventoryProduct, line.quantity(), this::addQuantity);
             }
         }
+        return result;
+    }
+
+    private record PreparedLine(Product product, long quantity, long unitPriceMinor,
+                                String lineId, Boolean hasFruit, Product beverage) { }
+    private record PreparedSale(List<PreparedLine> lines, Map<String, Long> inventoryQuantities,
+                                long totalMinor) { }
+
+    private PreparedSale prepareSale(List<ProductCommands.SaleLine> input, OpenAccount previous) {
+        var productIds = new HashSet<String>();
+        var lineIds = new HashSet<String>();
+        var lines = new ArrayList<PreparedLine>();
+        var inventoryQuantities = new LinkedHashMap<String, Long>();
+        long total = 0;
+        for (var item : input) {
+            if (item == null) throw CatalogException.invalid("Revisa los productos de la venta.");
+            uuid(item.productId());
+            Product product = find(item.productId());
+            version(product, item.expectedVersion());
+            String selectedCategory = category(product.category());
+            boolean michelada = isMichelada(product);
+            Product beverage = null;
+            String lineId = null;
+            Boolean hasFruit = null;
+            long amount = positiveQuantity(item.quantity());
+            long price;
+            if (michelada) {
+                if (amount != 1 || item.lineId() == null || item.hasFruit() == null || item.unitPriceMinor() == null ||
+                        item.unitPriceMinor() < 1 || item.unitPriceMinor() > 9_007_199_254_740_991L) {
+                    throw CatalogException.invalid("Cada michelada necesita opciones, un precio válido y una línea independiente.");
+                }
+                uuid(item.lineId());
+                if (!lineIds.add(item.lineId())) throw CatalogException.invalid("Cada michelada debe tener un identificador de línea único.");
+                boolean previouslyReservedLine = previous != null && previous.lines().stream()
+                        .anyMatch(line -> item.lineId().equals(line.lineId()) && isMichelada(line.product()));
+                if (!product.active() && !previouslyReservedLine) throw CatalogException.invalid("El sabor de michelada no está disponible.");
+                if (item.beverageId() == null) {
+                    if (item.beverageVersion() != null) throw CatalogException.invalid("La versión de la bebida no es válida.");
+                } else {
+                    uuid(item.beverageId());
+                    beverage = find(item.beverageId());
+                    version(beverage, item.beverageVersion());
+                    String beverageCategory = category(beverage.category());
+                    String selectedBeverageId = beverage.id();
+                    boolean previouslyReservedBeverage = previouslyReservedLine && previous.lines().stream()
+                            .anyMatch(line -> item.lineId().equals(line.lineId()) && line.beverage() != null &&
+                                    line.beverage().id().equals(selectedBeverageId));
+                    boolean allowedBeverageCategory = CatalogCategories.isMicheladaBeverage(beverageCategory);
+                    if (isMichelada(beverage) || (!allowedBeverageCategory && !previouslyReservedBeverage) ||
+                            (!beverage.active() && !previouslyReservedBeverage)) {
+                        throw CatalogException.invalid("Selecciona una bebida disponible de Cervezas o Bebidas sin alcohol - energizantes.");
+                    }
+                    inventoryQuantities.merge(beverage.id(), 1L, this::addQuantity);
+                }
+                lineId = item.lineId();
+                hasFruit = item.hasFruit();
+                price = item.unitPriceMinor();
+            } else {
+                if (item.lineId() != null || item.hasFruit() != null || item.beverageId() != null ||
+                        item.beverageVersion() != null || item.unitPriceMinor() != null) {
+                    throw CatalogException.invalid("Las opciones especiales solo se permiten en micheladas.");
+                }
+                if (!productIds.add(product.id())) throw CatalogException.invalid("Cada producto debe aparecer una sola vez en la venta.");
+                if (CatalogCategories.requiresVolume(selectedCategory) && (product.packageKind() == null || product.volumeMl() == null)) {
+                    throw CatalogException.invalid("Configura la presentación de " + product.name() + " antes de venderlo.");
+                }
+                SaleReceipt.Line old = reservedProduct(previous, product.id());
+                Long savedPrice = old == null ? product.unitPriceMinor() : Long.valueOf(old.unitPriceMinor());
+                if (savedPrice == null) throw CatalogException.invalid("Configura el precio por unidad de " + product.name() + " antes de venderlo.");
+                price = savedPrice;
+                inventoryQuantities.merge(product.id(), amount, this::addQuantity);
+            }
+            long subtotal;
+            try { subtotal = Math.multiplyExact(price, amount); total = Math.addExact(total, subtotal); }
+            catch (ArithmeticException overflow) { throw CatalogException.invalid("El total de la venta supera el rango permitido."); }
+            if (total > 9_007_199_254_740_991L) throw CatalogException.invalid("El total de la venta supera el rango permitido.");
+            lines.add(new PreparedLine(product, amount, price, lineId, hasFruit, beverage));
+        }
+        return new PreparedSale(List.copyOf(lines), inventoryQuantities, total);
+    }
+
+    private Map<String, Product> applyInventory(PreparedSale prepared, OpenAccount previous, boolean sale, long now) {
+        var priorReservations = reservations(previous);
+        var inventoryIds = new HashSet<String>(priorReservations.keySet());
+        inventoryIds.addAll(prepared.inventoryQuantities().keySet());
+        var updated = new LinkedHashMap<String, Product>();
+        for (String id : inventoryIds) {
+            Product before = find(id);
+            long previouslyReserved = priorReservations.getOrDefault(id, 0L);
+            long available = addQuantity(before.quantityRemaining(), previouslyReserved);
+            long requested = prepared.inventoryQuantities().getOrDefault(id, 0L);
+            if (available < requested) throw CatalogException.invalid("No hay existencias suficientes de " + before.name() + ".");
+            long sold = sale ? addQuantity(before.quantitySold(), requested) : before.quantitySold();
+            Product after = withStock(before, sold, available - requested);
+            repository.save(after, false, now);
+            updated.put(id, after);
+        }
+        return updated;
+    }
+
+    private List<SaleReceipt.Line> receiptLines(PreparedSale prepared, Map<String, Product> inventory) {
+        return prepared.lines().stream().map(line -> {
+            Product product = isMichelada(line.product()) ? line.product() : inventory.get(line.product().id());
+            Product beverage = line.beverage() == null ? null : inventory.get(line.beverage().id());
+            long subtotal = Math.multiplyExact(line.unitPriceMinor(), line.quantity());
+            return new SaleReceipt.Line(product, line.quantity(), line.unitPriceMinor(), subtotal,
+                    line.lineId(), line.hasFruit(), beverage);
+        }).toList();
     }
 
     public synchronized OpenAccount saveAccount(ProductCommands.SaveAccount input, long administrator) {
+        return saveAccount(input, administrator, null);
+    }
+    public synchronized OpenAccount saveAccount(ProductCommands.SaveAccount input, long administrator, String openedBy) {
         uuid(input.operationId());
         String method = payment(input.paymentMethod()), name = accountName(input.name());
         if (input.lines() == null || input.lines().isEmpty() || input.lines().size() > 100) throw CatalogException.invalid("Agrega entre 1 y 100 productos a la cuenta.");
@@ -114,42 +273,52 @@ public class ProductService {
             if (replayed != null) return replayed;
             OpenAccount previous = input.accountId() == null ? null : account(input.accountId(), input.expectedVersion());
             if (previous == null && input.expectedVersion() != null) throw CatalogException.invalid("La versión de la cuenta no es válida.");
-            var ids = new HashSet<String>();
-            var lines = new ArrayList<SaleReceipt.Line>();
-            long total = 0;
-            for (var item : input.lines()) {
-                if (item == null) throw CatalogException.invalid("Revisa los productos de la cuenta.");
-                uuid(item.productId());
-                if (!ids.add(item.productId())) throw CatalogException.invalid("Cada producto debe aparecer una sola vez en la cuenta.");
-                long amount = positiveQuantity(item.quantity());
-                Product before = find(item.productId());
-                version(before, item.expectedVersion());
-                var old = reserved(previous, before.id());
-                long available = addQuantity(before.quantityRemaining(), old == null ? 0 : old.quantity());
-                if (available < amount) throw CatalogException.invalid("No hay existencias suficientes de " + before.name() + ".");
-                CatalogCategories.require(before.category());
-                if (CatalogCategories.requiresVolume(before.category()) && (before.packageKind() == null || before.volumeMl() == null)) throw CatalogException.invalid("Configura la presentación de " + before.name() + ".");
-                Long price = old == null ? before.unitPriceMinor() : old.unitPriceMinor();
-                if (price == null) throw CatalogException.invalid("Configura el precio por unidad de " + before.name() + ".");
-                long subtotal;
-                try { subtotal = Math.multiplyExact(price, amount); total = Math.addExact(total, subtotal); }
-                catch (ArithmeticException overflow) { throw CatalogException.invalid("El total de la cuenta supera el rango permitido."); }
-                if (total > 9_007_199_254_740_991L) throw CatalogException.invalid("El total de la cuenta supera el rango permitido.");
-                Product after = withStock(before, before.quantitySold(), available - amount);
-                repository.save(after, false, clock.millis());
-                lines.add(new SaleReceipt.Line(after, amount, price, subtotal));
-            }
-            releaseRemoved(previous, ids);
             long now = clock.millis();
+            PreparedSale prepared = prepareSale(input.lines(), previous);
+            Map<String, Product> inventory = applyInventory(prepared, previous, false, now);
+            List<SaleReceipt.Line> lines = receiptLines(prepared, inventory);
             var result = new OpenAccount(previous == null ? UUID.randomUUID().toString() : previous.id(), previous == null ? 1 : previous.version() + 1,
-                    method, name, total, List.copyOf(lines), previous == null ? now : previous.createdAt(), now);
+                    method, name, prepared.totalMinor(), lines, previous == null ? now : previous.createdAt(), now,
+                    previous == null ? openedBy : previous.openedBy());
             repository.account(result, previous == null, input.operationId(), administrator, hash, json.writeValueAsString(result), now);
             return result;
         });
     }
-    public SalesHistory sales(int page) {
+    private record SalesDay(long start, long end) {}
+    private SalesDay salesDay(long now) {
+        var zone = java.time.ZoneId.of("America/Bogota");
+        var day = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
+        return new SalesDay(day.atStartOfDay(zone).toInstant().toEpochMilli(),
+                day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli());
+    }
+
+    public synchronized void voidSale(String id, long admin, Long sellerId) {
+        uuid(id);
+        transaction.executeWithoutResult(status -> {
+            long now = clock.millis();
+            if (sellerId != null) {
+                var day = salesDay(now);
+                if (!repository.sellerSale(id, sellerId, day.start(), day.end()))
+                    throw new CatalogException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Solo puedes anular tus ventas de hoy.");
+            }
+            if (!repository.voidSale(id, admin, now, sellerId))
+                throw CatalogException.invalid("La venta ya fue anulada o no existe.");
+            for (var item : repository.soldItems(id)) {
+                Product before = repository.find(item.product()).orElseThrow(() ->
+                        CatalogException.invalid("No se puede devolver el inventario porque un producto fue eliminado."));
+                if (isMichelada(before) || before.quantitySold() < item.quantity())
+                    throw CatalogException.invalid("Revisa el inventario de " + before.name() + " antes de anular.");
+                repository.save(withStock(before, before.quantitySold() - item.quantity(),
+                        addQuantity(before.quantityRemaining(), item.quantity())), false, now);
+            }
+        });
+    }
+
+    public SalesHistory sales(int page) { return sales(page, null); }
+    public SalesHistory sales(int page, Long sellerId) {
         if (page < 0 || page > 1_000_000) throw CatalogException.invalid("La página de ventas no es válida.");
-        var results = repository.sales(page);
+        var day = salesDay(clock.millis());
+        var results = repository.sales(page, sellerId, day.start(), day.end());
         return new SalesHistory(results.stream().limit(20).map(value -> json.readValue(value, SaleReceipt.class)).toList(), page, results.size() > 20);
     }
     public Product find(String id) { uuid(id); return repository.find(id).orElseThrow(CatalogException::missing); }
@@ -157,7 +326,7 @@ public class ProductService {
 
     public synchronized Product save(String id, ProductCommands.Save input, long administrator) throws Exception {
         uuid(input.operationId());
-        String name = text(input.name(), 120, false), category = CatalogCategories.require(input.category());
+        String name = text(input.name(), 120, false), category = category(input.category());
         String packageKind = null;
         Integer volumeMl = null;
         if (CatalogCategories.requiresVolume(category)) {
@@ -177,7 +346,8 @@ public class ProductService {
         final String selectedPackage = packageKind;
         final Integer selectedVolume = volumeMl;
         Long unit = price(input.unitPrice()), shot = price(input.shotPrice());
-        if (unit == null && shot == null) throw CatalogException.invalid("Configura al menos un precio por unidad o shot.");
+        if (category.equals("Micheladas") && (unit != null || shot != null)) throw CatalogException.invalid("Las micheladas no tienen un precio fijo.");
+        if (unit == null && shot == null && !category.equalsIgnoreCase("Micheladas")) throw CatalogException.invalid("Configura al menos un precio por unidad o shot.");
         if (input.active() == null) throw CatalogException.invalid("Selecciona el estado del producto.");
         if (input.imageBase64() != null && input.removeImage()) throw CatalogException.invalid("No se puede agregar y quitar la imagen a la vez.");
         if (id != null) uuid(id);
@@ -198,8 +368,9 @@ public class ProductService {
                 }
                 Product after = new Product(id == null ? UUID.randomUUID().toString() : id, name, category, input.active(),
                         before == null ? 1 : before.version() + 1, unit, shot, image,
-                        quantity(input.quantitySold(), before == null ? 0 : before.quantitySold()),
-                        quantity(input.quantityRemaining(), before == null ? 0 : before.quantityRemaining()), selectedPackage, selectedVolume);
+                        category.equals("Micheladas") ? 0 : quantity(input.quantitySold(), before == null ? 0 : before.quantitySold()),
+                        category.equals("Micheladas") ? 0 : quantity(input.quantityRemaining(), before == null ? 0 : before.quantityRemaining()),
+                        selectedPackage, selectedVolume);
                 repository.save(after, before == null, clock.millis());
                 repository.audit(input.operationId(), after.id(), administrator, before == null ? "CREATE" : "UPDATE", hash,
                         before == null ? null : json.writeValueAsString(before), json.writeValueAsString(after), clock.millis());
@@ -242,13 +413,18 @@ public class ProductService {
             if (previousResult != null) return previousResult;
             Product before = find(id);
             version(before, input.expectedVersion());
-            if (accounts().stream().anyMatch(account -> reserved(account, id) != null)) throw CatalogException.invalid("El producto está reservado en una cuenta abierta. Cierra esa cuenta antes de eliminarlo.");
+            if (accounts().stream().anyMatch(account -> reserved(account, id) != null || reservations(account).containsKey(id))) {
+                throw CatalogException.invalid("El producto está reservado en una cuenta abierta. Cierra esa cuenta antes de eliminarlo.");
+            }
             repository.delete(input.operationId(), id, administrator, hash, json.writeValueAsString(before), clock.millis());
             return before;
         });
     }
 
     public synchronized Product restock(String id, ProductCommands.Restock input, long administrator) {
+        return restock(id, input, administrator, null);
+    }
+    public synchronized Product restock(String id, ProductCommands.Restock input, long administrator, String performedBy) {
         uuid(id); uuid(input.operationId());
         long amount = positiveQuantity(input.quantity());
         String hash = hash(json.writeValueAsString(List.of("RESTOCK", id, input)));
@@ -256,16 +432,23 @@ public class ProductService {
             Product previousResult = replay(input.operationId(), hash);
             if (previousResult != null) return previousResult;
             Product before = find(id);
+            if (isMichelada(before)) throw CatalogException.invalid("Los sabores de michelada no tienen existencias propias.");
             version(before, input.expectedVersion());
             Product after = withStock(before, before.quantitySold(), addQuantity(before.quantityRemaining(), amount));
             repository.save(after, false, clock.millis());
             repository.movement(input.operationId(), id, null, administrator, "RESTOCK", amount, hash,
-                    json.writeValueAsString(before), json.writeValueAsString(after), clock.millis());
+                    json.writeValueAsString(before), json.writeValueAsString(after), clock.millis(), performedBy);
             return after;
         });
     }
 
     public synchronized SaleReceipt checkout(ProductCommands.Checkout input, long administrator) {
+        return checkout(input, administrator, null);
+    }
+    public synchronized SaleReceipt checkout(ProductCommands.Checkout input, long administrator, String performedBy) {
+        return checkout(input, administrator, performedBy, null);
+    }
+    public synchronized SaleReceipt checkout(ProductCommands.Checkout input, long administrator, String performedBy, Long sellerId) {
         uuid(input.operationId());
         String method = payment(input.paymentMethod()), name = accountName(input.accountName());
         if (input.lines() == null || input.lines().isEmpty() || input.lines().size() > 100) {
@@ -277,44 +460,21 @@ public class ProductService {
             if (previousResult != null) return previousResult;
             OpenAccount open = input.accountId() == null ? null : account(input.accountId(), input.accountVersion());
             if (open == null && input.accountVersion() != null) throw CatalogException.invalid("La versión de la cuenta no es válida.");
-            var ids = new HashSet<String>();
-            var beforeProducts = new ArrayList<Product>();
-            var lines = new ArrayList<SaleReceipt.Line>();
-            long total = 0;
-            for (var item : input.lines()) {
-                if (item == null) throw CatalogException.invalid("Revisa los productos de la venta.");
-                uuid(item.productId());
-                if (!ids.add(item.productId())) throw CatalogException.invalid("Cada producto debe aparecer una sola vez en la venta.");
-                long amount = positiveQuantity(item.quantity());
-                Product before = find(item.productId());
-                version(before, item.expectedVersion());
-                String category = CatalogCategories.require(before.category());
-                if (CatalogCategories.requiresVolume(category) && (before.packageKind() == null || before.volumeMl() == null)) {
-                    throw CatalogException.invalid("Configura la presentación de " + before.name() + " antes de venderlo.");
-                }
-                var old = reserved(open, before.id());
-                Long price = old == null ? before.unitPriceMinor() : old.unitPriceMinor();
-                if (price == null) throw CatalogException.invalid("Configura el precio por unidad de " + before.name() + " antes de venderlo.");
-                long available = addQuantity(before.quantityRemaining(), old == null ? 0 : old.quantity());
-                if (available < amount) throw CatalogException.invalid("No hay existencias suficientes de " + before.name() + ".");
-                long subtotal;
-                try { subtotal = Math.multiplyExact(price, amount); total = Math.addExact(total, subtotal); }
-                catch (ArithmeticException overflow) { throw CatalogException.invalid("El total de la venta supera el rango permitido."); }
-                if (total > 9_007_199_254_740_991L) throw CatalogException.invalid("El total de la venta supera el rango permitido.");
-                Product after = withStock(before, addQuantity(before.quantitySold(), amount), available - amount);
-                beforeProducts.add(before);
-                lines.add(new SaleReceipt.Line(after, amount, price, subtotal));
-            }
+            PreparedSale prepared = prepareSale(input.lines(), open);
             long now = clock.millis();
-            var receipt = new SaleReceipt(input.operationId(), total, List.copyOf(lines), now, method, name, open == null ? null : open.id());
-            repository.sale(input.operationId(), administrator, hash, total, json.writeValueAsString(receipt), now);
-            releaseRemoved(open, ids);
+            var beforeInventory = new LinkedHashMap<String, Product>();
+            var inventoryIds = new HashSet<String>(reservations(open).keySet());
+            inventoryIds.addAll(prepared.inventoryQuantities().keySet());
+            for (String id : inventoryIds) beforeInventory.put(id, find(id));
+            Map<String, Product> inventory = applyInventory(prepared, open, true, now);
+            List<SaleReceipt.Line> lines = receiptLines(prepared, inventory);
+            var receipt = new SaleReceipt(input.operationId(), prepared.totalMinor(), lines, now, method, name, open == null ? null : open.id(), performedBy);
+            repository.sale(input.operationId(), administrator, hash, prepared.totalMinor(), json.writeValueAsString(receipt), now, sellerId);
             if (open != null) repository.closeAccount(open.id(), open.version(), receipt.id(), now);
-            for (int index = 0; index < lines.size(); index++) {
-                var line = lines.get(index);
-                repository.save(line.product(), false, now);
-                repository.movement(input.operationId(), line.product().id(), receipt.id(), administrator, "SALE", line.quantity(), hash,
-                        json.writeValueAsString(beforeProducts.get(index)), json.writeValueAsString(line.product()), now);
+            for (var reservation : prepared.inventoryQuantities().entrySet()) {
+                Product after = inventory.get(reservation.getKey());
+                repository.movement(input.operationId(), after.id(), receipt.id(), administrator, "SALE", reservation.getValue(), hash,
+                        json.writeValueAsString(beforeInventory.get(after.id())), json.writeValueAsString(after), now, performedBy);
             }
             return receipt;
         });

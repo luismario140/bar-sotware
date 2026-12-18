@@ -1,3 +1,20 @@
+export function formatCopInput(value: string): string {
+  const raw = value.replaceAll('.', '')
+  if (!/^\d{0,13}(,\d{0,2})?$/.test(raw)) return value
+  const [pesos, cents] = raw.split(',')
+  const grouped = pesos.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+  return cents === undefined ? grouped : grouped + ',' + cents
+}
+
+export function copInputMinor(value: string): number | null {
+  const match = value.match(/^(\d{1,13}|\d{1,3}(?:\.\d{3}){1,4})(?:,(\d{1,2}))?$/)
+  if (!match) return null
+  const pesos = match[1].replaceAll('.', '')
+  if (pesos.length > 13) return null
+  const minor = Number(pesos + (match[2] ?? '').padEnd(2, '0'))
+  return minor > 0 && Number.isSafeInteger(minor) ? minor : null
+}
+
 // Conservar centavos exactos incluso al editar importes próximos al límite seguro de JSON.
 export function priceInput(minor: number): string {
   const value = BigInt(minor)
