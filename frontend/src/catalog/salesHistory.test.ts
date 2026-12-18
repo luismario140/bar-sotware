@@ -61,6 +61,23 @@ test('el Excel incluye dos hojas, importes exactos y texto seguro', () => {
   assert.ok(paidExport.includes('Cerrada'))
 })
 
+test('el detalle exportado conserva opciones y bebidas distintas para el mismo sabor', () => {
+  const source = sale(3)
+  const flavor = { ...source.lines[0].product, id: 'sabor', name: 'Mango', category: 'Micheladas', unitPriceMinor: null, quantityRemaining: 0 }
+  const beer = { ...source.lines[0].product, id: 'cerveza', name: 'Cerveza' }
+  source.lines = [
+    { product: flavor, quantity: 1, unitPriceMinor: 1200000, subtotalMinor: 1200000, lineId: 'linea-1', hasFruit: true, beverage: beer },
+    { product: flavor, quantity: 1, unitPriceMinor: 900000, subtotalMinor: 900000, lineId: 'linea-2', hasFruit: false, beverage: null },
+  ]
+  const content = new TextDecoder().decode(salesWorkbook([source]))
+  assert.ok(content.includes('Sí'))
+  assert.ok(content.includes('No'))
+  assert.ok(content.includes('Cerveza'))
+  assert.ok(content.includes('Sin bebida'))
+  assert.ok(content.includes('<v>12000.00</v>'))
+  assert.ok(content.includes('<v>9000.00</v>'))
+})
+
 test('al retomar una cuenta sus reservas y precios se aplican solo a esa cuenta', () => {
   const product = sale(0).lines[0].product
   const current = { ...product, quantityRemaining: 2, unitPriceMinor: 900000 }
@@ -70,4 +87,17 @@ test('al retomar una cuenta sus reservas y precios se aplican solo a esa cuenta'
   assert.equal(accountProduct(current, account).unitPriceMinor, 650050)
   assert.equal(current.unitPriceMinor, 900000)
   assert.equal(paymentLabel(null), 'No registrado')
+})
+
+test('al retomar micheladas restaura solo la reserva de la bebida', () => {
+  const product = sale(0).lines[0].product
+  const flavor = { ...product, id: 'sabor', name: 'Mango', category: 'Micheladas', quantityRemaining: 0 }
+  const beverage = { ...product, id: 'bebida', name: 'Cerveza', quantityRemaining: 2 }
+  const account = {
+    id: 'account', version: 1, paymentMethod: 'EFECTIVO' as const, name: null, totalMinor: 650050,
+    lines: [{ product: flavor, quantity: 1, unitPriceMinor: 1200000, subtotalMinor: 1200000, lineId: 'linea-1', hasFruit: true, beverage }],
+    createdAt: 0, updatedAt: 0,
+  }
+  assert.equal(accountProduct(flavor, account).quantityRemaining, 0)
+  assert.equal(accountProduct(beverage, account).quantityRemaining, 3)
 })

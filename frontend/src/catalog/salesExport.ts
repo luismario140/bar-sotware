@@ -13,7 +13,7 @@ const join = (parts: Uint8Array[]) => {
 }
 
 // ZIP with stored entries: a workbook needs no compression or external runtime.
-function zip(files: Record<string, string>): Uint8Array<ArrayBuffer> {
+export function zip(files: Record<string, string>): Uint8Array<ArrayBuffer> {
   const entries: Uint8Array[] = [], directory: Uint8Array[] = []
   let offset = 0
   for (const [path, value] of Object.entries(files)) {
@@ -42,7 +42,7 @@ function zip(files: Record<string, string>): Uint8Array<ArrayBuffer> {
   return join([...entries, centralDirectory, end]) as Uint8Array<ArrayBuffer>
 }
 
-function sheet(rows: Cell[][]): string {
+export function sheet(rows: Cell[][]): string {
   if (rows.length > 1_048_576) throw new Error('El historial supera el límite de filas de Excel.')
   const cell = (value: Cell) => {
     if (typeof value === 'number') return `<c><v>${value}</v></c>`
@@ -59,12 +59,15 @@ function sheet(rows: Cell[][]): string {
 
 export function salesWorkbook(sales: SaleReceipt[]): Uint8Array<ArrayBuffer> {
   const summary: Cell[][] = [['Venta', 'Fecha (Bogotá)', 'Productos distintos', 'Unidades', 'Total COP', 'Método de pago', 'Estado de cuenta', 'Nombre de cuenta', 'Cuenta original']]
-  const details: Cell[][] = [['Venta', 'Fecha (Bogotá)', 'Producto', 'Categoría', 'Presentación', 'Contenido ml', 'Cantidad', 'Precio unitario COP', 'Subtotal COP']]
+  const details: Cell[][] = [['Venta', 'Fecha (Bogotá)', 'Producto', 'Categoría', 'Presentación', 'Contenido ml', 'Cantidad', 'Precio unitario COP', 'Subtotal COP', 'Fruta', 'Bebida']]
   const date = new Intl.DateTimeFormat('es-CO', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'America/Bogota' })
   for (const sale of sales) {
     const time = date.format(sale.occurredAt)
     summary.push([sale.id, time, sale.lines.length, sale.lines.reduce((sum, line) => sum + BigInt(line.quantity), 0n).toString(), { amount: sale.totalMinor }, paymentLabel(sale.paymentMethod), 'Cerrada', displayName(sale.accountName ?? ''), sale.accountId ?? ''])
-    for (const line of sale.lines) details.push([sale.id, time, displayName(line.product.name), line.product.category, line.product.packageKind ?? '', line.product.volumeMl ?? '', line.quantity, { amount: line.unitPriceMinor }, { amount: line.subtotalMinor }])
+    for (const line of sale.lines) {
+      const michelada = line.product.category.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es') === 'micheladas'
+      details.push([sale.id, time, displayName(line.product.name), line.product.category, line.product.packageKind ?? '', line.product.volumeMl ?? '', line.quantity, { amount: line.unitPriceMinor }, { amount: line.subtotalMinor }, michelada ? line.hasFruit ? 'Sí' : 'No' : '', michelada ? line.beverage ? displayName(line.beverage.name) : 'Sin bebida' : ''])
+    }
   }
   return zip({
     '[Content_Types].xml': '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
