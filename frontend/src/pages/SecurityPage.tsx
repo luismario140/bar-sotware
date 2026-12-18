@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useAuthAction } from '../auth/useAuthAction'
 import { AuthFeedback } from '../components/AuthFeedback'
 import { CredentialsForm } from '../components/CredentialsForm'
+import { AppearanceSettings } from '../components/Appearance'
 import { Modal } from '../components/Modal'
 import { PinField } from '../components/PinField'
 import { SecurityGuidelines } from '../components/SecurityGuidelines'
 import { backupRequest, backupUpdated, type BackupFile, type RestoreSelection } from '../services/backups'
+import { authRequest } from '../services/auth'
 
 const date = (value: string) => Number.isNaN(new Date(value).getTime()) ? 'Fecha no disponible' : new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 const kind = (value: BackupFile['kind']) => value === 'manual' ? 'Manual' : value === 'pre-restore' ? 'Antes de restaurar' : 'Antes de actualizar'
@@ -14,6 +16,13 @@ export function SecurityPage({ username, recoveryEmail, onCredentialsChanged, on
   username: string; recoveryEmail: string | null; onCredentialsChanged: () => void; onBusyChange: (busy: boolean) => void
 }) {
   const [editing, setEditing] = useState(false)
+  const [editingSeller, setEditingSeller] = useState(false)
+  const [sellerName, setSellerName] = useState('')
+  const [sellerPin, setSellerPin] = useState('')
+  const [sellers, setSellers] = useState<{ username: string; active: boolean }[]>([])
+  const [sellerError, setSellerError] = useState('')
+  const [deletingSeller, setDeletingSeller] = useState<string | null>(null)
+  const [disablingSeller, setDisablingSeller] = useState<string | null>(null)
   const [credentialsBusy, setCredentialsBusy] = useState(false)
   const [files, setFiles] = useState<BackupFile[]>([])
   const [loading, setLoading] = useState(false)
@@ -37,6 +46,11 @@ export function SecurityPage({ username, recoveryEmail, onCredentialsChanged, on
     finally { setLoading(false) }
   }, [])
   useEffect(() => { void reload() }, [reload])
+  const reloadSellers = useCallback(async () => {
+    try { setSellers(await authRequest<{ username: string; active: boolean }[]>('sellers')); setSellerError('') }
+    catch (failure) { setSellerError(failure instanceof Error ? failure.message : 'No se pudieron consultar los vendedores.') }
+  }, [])
+  useEffect(() => { void reloadSellers() }, [reloadSellers])
 
   function operate(label: string, task: () => Promise<void>) {
     void action.run(async () => {
@@ -69,6 +83,11 @@ export function SecurityPage({ username, recoveryEmail, onCredentialsChanged, on
           <span><strong>Cambiar datos de acceso</strong><small>Usuario, PIN y correo de recuperación</small></span><span aria-hidden="true">›</span>
         </button>
         {!recoveryEmail && <p className="security-email-note">Añade un correo de recuperación en esta opción para poder restablecer tu PIN.</p>}
+        <button type="button" className="security-option" disabled={busy} onClick={() => { setSellerName(''); setSellerPin(''); action.setError(''); setEditingSeller(true) }}><span><strong>Configurar acceso de vendedor</strong><small>Usuario y PIN para registrar ventas</small></span><span aria-hidden="true">›</span></button>
+        <AppearanceSettings disabled={busy} />
+        <h3>Vendedores</h3>
+        {sellerError && <p className="form-error" role="alert">{sellerError}</p>}
+        {sellers.length ? <div className="backup-list">{sellers.map(seller => <div className="backup-row" key={seller.username}><div><strong>{seller.username}</strong><small>{seller.active ? 'Activo' : 'Deshabilitado'}</small></div>{seller.active ? <button type="button" className="secondary-button" disabled={busy} onClick={() => { action.setError(''); setDisablingSeller(seller.username) }}>Deshabilitar</button> : <><button type="button" className="secondary-button" disabled={busy} onClick={() => { void action.run(async () => { await authRequest('seller-enable', { username: seller.username }); await reloadSellers() }) }}>Activar</button><button type="button" className="danger-button" disabled={busy} onClick={() => { action.setError(''); setDeletingSeller(seller.username) }}>Eliminar</button></>}</div>)}</div> : !sellerError && <p className="field-help">Todavía no hay vendedores configurados.</p>}
       </section>
       <section className="backup-panel" aria-labelledby="backups-title">
         <p className="eyebrow">PROTEGE LA INFORMACIÓN DE TU BAR</p>
@@ -105,6 +124,30 @@ export function SecurityPage({ username, recoveryEmail, onCredentialsChanged, on
     <SecurityGuidelines />
     {editing && <Modal title="Cambiar datos de acceso" busy={credentialsBusy} onClose={() => setEditing(false)}>
       <CredentialsForm username={username} recoveryEmail={recoveryEmail} onChanged={onCredentialsChanged} onBusyChange={setCredentialsBusy} />
+    </Modal>}
+    {editingSeller && <Modal title="Acceso de vendedor" busy={action.busy} onClose={() => setEditingSeller(false)}>
+      <p className="form-description">Crea un acceso para cada vendedor. Cada usuario podrá registrar ventas.</p>
+      <form className="access-form" onSubmit={event => { event.preventDefault(); void action.run(async () => { await authRequest('seller', { username: sellerName, pin: sellerPin }); setSellerPin(''); setEditingSeller(false); await reloadSellers(); setNotice('Acceso de vendedor guardado.') }) }}>
+        <label htmlFor="seller-username">Usuario</label><input id="seller-username" value={sellerName} onChange={event => setSellerName(event.target.value)} required maxLength={60} />
+        <label htmlFor="seller-pin">PIN de 4 dígitos</label><PinField id="seller-pin" name="sellerPin" value={sellerPin} onChange={setSellerPin} autoComplete="new-password" disabled={action.busy} />
+        <AuthFeedback error={action.error} remaining={action.remaining} />
+        <footer className="dialog-actions"><button type="button" className="secondary-button" disabled={action.busy} onClick={() => setEditingSeller(false)}>Cancelar</button><button type="submit" disabled={action.busy}>Guardar acceso</button></footer>
+      </form>
+    </Modal>}
+    {deletingSeller && <Modal title="Eliminar vendedor" busy={action.busy} onClose={() => setDeletingSeller(null)}>
+      <p>Se eliminará el acceso de <strong>{deletingSeller}</strong> de forma permanente. Sus ventas y cuentas se conservarán.</p>
+      {action.error && <p role="alert" className="form-error">{action.error}</p>}
+      <footer className="dialog-actions"><button type="button" className="secondary-button" disabled={action.busy} onClick={() => setDeletingSeller(null)}>Cancelar</button>
+        <button type="button" className="danger-button" disabled={action.busy} onClick={() => void action.run(async () => {
+          await authRequest('seller-delete', { username: deletingSeller })
+          setDeletingSeller(null); await reloadSellers(); setNotice('Vendedor eliminado.')
+        })}>Eliminar vendedor</button></footer>
+    </Modal>}
+    {disablingSeller && <Modal title="Deshabilitar vendedor" busy={action.busy} onClose={() => setDisablingSeller(null)}>
+      <p>¿Deshabilitar el acceso de <strong>{disablingSeller}</strong>?</p>
+      <p className="form-description">No podrá iniciar sesión y su sesión abierta terminará. Las ventas y cuentas conservarán su nombre.</p>
+      <AuthFeedback error={action.error} remaining={action.remaining} />
+      <footer className="dialog-actions"><button type="button" className="secondary-button" disabled={action.busy} onClick={() => setDisablingSeller(null)}>Cancelar</button><button type="button" className="danger-button" disabled={action.busy} onClick={() => { void action.run(async () => { await authRequest('seller-disable', { username: disablingSeller }); setDisablingSeller(null); await reloadSellers() }) }}>Deshabilitar</button></footer>
     </Modal>}
     {selection && <Modal title="Restaurar respaldo" busy={busy} onClose={cancelRestore}>
       <div className="restore-summary"><strong>{date(selection.createdAt)}</strong><span>{selection.filename}</span></div>

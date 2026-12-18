@@ -1,3 +1,4 @@
+import { Logo, useAppName } from '../components/Appearance'
 import { displayName } from '../catalog/names'
 import { useEffect, useState } from 'react'
 import { StatusCard } from '../components/StatusCard'
@@ -7,10 +8,12 @@ import { AppFooter } from '../components/AppFooter'
 import { ProductsPage } from './ProductsPage'
 import { SalesPage } from './SalesPage'
 
-export function SetupPage({ username, recoveryEmail, onLogout, onCredentialsChanged }: {
-  username: string; recoveryEmail: string | null; onLogout: () => Promise<void>; onCredentialsChanged: () => void
+export function SetupPage({ username, role, recoveryEmail, onLogout, onCredentialsChanged }: {
+  username: string; role: 'ADMIN' | 'SELLER'; recoveryEmail: string | null; onLogout: () => Promise<void>; onCredentialsChanged: () => void
 }) {
-  const [section, setSection] = useState<'products' | 'sales' | 'security' | 'system'>('products')
+  const appName = useAppName()
+  const [section, setSection] = useState<'products' | 'sales' | 'security' | 'system'>(role === 'SELLER' ? 'sales' : 'products')
+  const [salesOpened, setSalesOpened] = useState(role === 'SELLER')
   const [saleBusy, setSaleBusy] = useState(false)
   const [securityBusy, setSecurityBusy] = useState(false)
   const appBusy = saleBusy || securityBusy
@@ -42,14 +45,14 @@ export function SetupPage({ username, recoveryEmail, onLogout, onCredentialsChan
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="#inicio"><span className="brand-icon">A</span>AppBarPOS</a>
-        <div className="sidebar-account"><strong>{displayName(username)}</strong><span>Administrador · Acceso local</span></div>
-        <p className="sidebar-label">ADMINISTRACIÓN</p>
+        <a className="brand" href="#inicio"><Logo />{appName}</a>
+        <div className="sidebar-account"><strong>{displayName(username)}</strong><span>{role === 'ADMIN' ? 'Administrador' : 'Vendedor'} · Acceso local</span></div>
+        <p className="sidebar-label">{role === 'ADMIN' ? 'ADMINISTRACIÓN' : 'VENTAS'}</p>
         <nav aria-label="Navegación principal">
-          <button id="products-navigation" disabled={appBusy} className={`nav-button ${section === 'products' ? 'nav-active' : ''}`} onClick={() => setSection('products')}>Inventario</button>
-          <button id="sales-navigation" disabled={appBusy} className={`nav-button ${section === 'sales' ? 'nav-active' : ''}`} onClick={() => setSection('sales')}>Registrar venta</button>
-          <button id="security-navigation" disabled={appBusy} className={`nav-button ${section === 'security' ? 'nav-active' : ''}`} onClick={() => setSection('security')}>Acceso y seguridad</button>
-          <button id="system-navigation" disabled={appBusy} className={`nav-button ${section === 'system' ? 'nav-active' : ''}`} onClick={() => setSection('system')}>Estado del sistema</button>
+          {role === 'ADMIN' && <button id="products-navigation" disabled={appBusy} className={`nav-button ${section === 'products' ? 'nav-active' : ''}`} onClick={() => setSection('products')}>Inventario</button>}
+          <button id="sales-navigation" disabled={appBusy} className={`nav-button ${section === 'sales' ? 'nav-active' : ''}`} onClick={() => { setSalesOpened(true); setSection('sales') }}>Registrar venta</button>
+          {role === 'ADMIN' && <><button id="security-navigation" disabled={appBusy} className={`nav-button ${section === 'security' ? 'nav-active' : ''}`} onClick={() => setSection('security')}>Acceso y seguridad</button>
+          <button id="system-navigation" disabled={appBusy} className={`nav-button ${section === 'system' ? 'nav-active' : ''}`} onClick={() => setSection('system')}>Estado del sistema</button></>}
         </nav>
         <button id="logout" className="secondary-button sidebar-logout" disabled={loggingOut || appBusy} onClick={async () => {
             setLoggingOut(true); setLogoutError('')
@@ -61,7 +64,7 @@ export function SetupPage({ username, recoveryEmail, onLogout, onCredentialsChan
       </aside>
       <main id="inicio" className={`app-main ${section === 'sales' ? 'app-main-sales' : ''}`}>
         <header className="page-header">
-          <div><p className="eyebrow">APPBARPOS / ADMINISTRACIÓN</p><h1>{section === 'products' ? 'Inventario' : section === 'sales' ? 'Registrar venta' : section === 'security' ? 'Acceso y seguridad' : 'Estado del sistema'}</h1></div>
+          <div><p className="eyebrow">{appName} / {role === 'ADMIN' ? 'ADMINISTRACIÓN' : 'VENTAS'}</p><h1>{section === 'products' ? 'Inventario' : section === 'sales' ? 'Registrar venta' : section === 'security' ? 'Acceso y seguridad' : 'Estado del sistema'}</h1></div>
         </header>
         <div className={`page-content ${section === 'sales' ? 'page-content-sales' : section === 'products' ? 'page-content-inventory' : ''}`}>
         {section === 'products' ? <ProductsPage /> : section === 'sales' ? null : section === 'security' ? <SecurityPage username={username} recoveryEmail={recoveryEmail} onCredentialsChanged={onCredentialsChanged} onBusyChange={setSecurityBusy} /> : <>
@@ -81,7 +84,7 @@ export function SetupPage({ username, recoveryEmail, onLogout, onCredentialsChan
           <p role="status" className={error ? 'message error' : 'message'}>{error || (checking ? 'Comprobando el servicio y SQLite…' : available ? 'El backend y la base de datos responden correctamente.' : 'Pendiente de verificación.')}</p>
         </section>
         </>}
-        <div className="sales-panel" hidden={section !== 'sales'}><SalesPage active={section === 'sales'} onBusyChange={setSaleBusy} /></div>
+        {salesOpened && <div className="sales-panel" hidden={section !== 'sales'}><SalesPage active={section === 'sales'} onBusyChange={setSaleBusy} seller={role === 'SELLER'} /></div>}
         </div>
       </main>
     </div>
