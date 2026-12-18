@@ -9,7 +9,7 @@ function fixture(authenticated = true) {
   registerBackupsIpc({ handle: (_, handler) => { invoke = handler } }, { webContents }, {
     dataDirectory: 'C:/AppBarPOS-test-only',
     backend: {
-      auth: async () => ({ ok: true, body: { authenticated } }),
+      auth: async () => ({ ok: true, body: { authenticated, role: 'ADMIN' } }),
       backups: async operation => { calls.push(operation); return { ok: false, status: 401, body: { code: 'INVALID_CREDENTIALS' } } },
     },
     dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },

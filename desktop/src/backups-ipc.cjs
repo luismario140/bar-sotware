@@ -22,6 +22,7 @@ function registerBackupsIpc(ipcMain, window, { backend, dataDirectory, dialog, s
       if (operation === 'create' || operation === 'cancelRestore') return await backend.backups(operation)
       const session = await backend.auth('session')
       if (!session.ok || !session.body.authenticated) return rejected('Inicia sesión para administrar los respaldos.', 'UNAUTHENTICATED', 401)
+      if (session.body.role !== 'ADMIN') return rejected('Esta operación requiere acceso de administrador.', 'FORBIDDEN', 403)
       const root = path.resolve(dataDirectory, 'backups')
       if (operation === 'openFolder') {
         const error = await shell.openPath(root)
