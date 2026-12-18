@@ -6,7 +6,6 @@ const { registerCatalogIpc } = require('./catalog-ipc.cjs')
 const { registerAppInfoIpc } = require('./app-info.cjs')
 const { registerBackupsIpc } = require('./backups-ipc.cjs')
 const { activateRestore, recoverInterruptedRestore } = require('./restore-files.cjs')
-const { runSmoke, createSmokeDialogs } = require('./smoke.cjs')
 const { mkdirSync, readFileSync } = require('node:fs')
 
 let backend
@@ -85,7 +84,7 @@ if (!app.requestSingleInstanceLock()) {
     registerCatalogIpc(ipcMain, window, api)
     registerAppInfoIpc(ipcMain, window, app, dataDirectory)
     registerBackupsIpc(ipcMain, window, { backend: api, dataDirectory,
-      dialog: smoke ? createSmokeDialogs(dataDirectory) : dialog,
+      dialog: smoke ? require('./smoke.cjs').createSmokeDialogs(dataDirectory) : dialog,
       shell: smoke ? { openPath: async () => '' } : shell,
       async restore(id) {
         restoring = true
@@ -123,7 +122,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     // Verificación técnica explícita, disponible solamente fuera del paquete distribuido.
     if (!app.isPackaged && process.env.APPBARPOS_SMOKE_TEST === '1') {
-      await runSmoke(window, api, dataDirectory)
+      await require('./smoke.cjs').runSmoke(window, api, dataDirectory)
       app.quit()
     }
   }).catch(async (error) => {
