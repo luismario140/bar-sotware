@@ -47,8 +47,8 @@ async function startBackend({ packaged, resourcesPath, dataDirectory }) {
   const port = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       child.kill()
-      reject(new Error('El backend no estuvo disponible en 60 segundos. Consulta logs/backend.log.'))
-    }, 60000)
+      reject(new Error('El backend no estuvo disponible en 5 minutos. Consulta logs/backend.log en la carpeta de datos de AppBarPOS.'))
+    }, 300000)
     child.once('error', (error) => { clearTimeout(timeout); reject(error) })
     child.once('exit', (code) => {
       clearTimeout(timeout)
@@ -98,16 +98,23 @@ async function startBackend({ packaged, resourcesPath, dataDirectory }) {
       const paths = {
         session: '/api/auth/session', setup: '/api/auth/setup', login: '/api/auth/login',
         logout: '/api/auth/logout', credentials: '/api/auth/credentials',
-        'recovery-request': '/api/auth/recovery-request', 'recovery-reset': '/api/auth/recovery-reset',
+        'recovery-request': '/api/auth/recovery-request', 'recovery-reset': '/api/auth/recovery-reset', seller: '/api/auth/seller', sellers: '/api/auth/sellers', 'seller-disable': '/api/auth/seller-disable', 'seller-delete': '/api/auth/seller-delete', 'seller-enable': '/api/auth/seller-enable',
       }
       if (!Object.hasOwn(paths, operation)) throw new Error('Operación no permitida.')
-      const response = await request(paths[operation], operation === 'session' ? 'GET' : 'POST', payload)
+      const response = await request(paths[operation], operation === 'session' || operation === 'sellers' ? 'GET' : 'POST', payload)
       if (response.ok && (operation === 'logout' || operation === 'credentials' || operation === 'recovery-reset')) sessionCookie = ''
       return response
     },
     async catalog(operation, payload) {
+      if (operation === 'inventoryMovements') return request('/api/products/inventory-movements' + (payload ? '?' + new URLSearchParams(payload).toString() : ''), 'GET')
+      if (operation === 'categories') return request('/api/products/categories', 'GET')
+      if (operation === 'createCategory') return request('/api/products/categories', 'POST', payload)
+      if (operation === 'deleteCategory') return request('/api/products/categories/delete', 'POST', payload)
       if (operation === 'list') return request('/api/products', 'GET')
       if (operation === 'create') return request('/api/products', 'POST', payload)
+      if (operation === 'appearance') return request('/api/products/appearance', 'GET')
+      if (operation === 'saveAppearance') return request('/api/products/appearance', 'POST', payload)
+      if (operation === 'voidSale') return request('/api/products/sales/' + encodeURIComponent(payload.id) + '/void', 'POST', {})
       if (operation === 'checkout') return request('/api/products/sales', 'POST', payload)
       if (operation === 'accounts') return request('/api/products/accounts', 'GET')
       if (operation === 'saveAccount') return request('/api/products/accounts', 'POST', payload)

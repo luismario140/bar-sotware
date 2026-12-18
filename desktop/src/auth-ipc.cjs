@@ -2,6 +2,7 @@ const fieldsByOperation = {
   session: [], logout: [], login: ['username', 'pin'],
   setup: ['username', 'pin', 'recoveryEmail'], credentials: ['username', 'pin', 'currentPin', 'recoveryEmail'],
   'recovery-request': ['email'], 'recovery-reset': ['email', 'code', 'pin'],
+  seller: ['username', 'pin'], sellers: [], 'seller-disable': ['username'], 'seller-delete': ['username'], 'seller-enable': ['username'],
 }
 
 function registerAuthIpc(ipcMain, window, backend) {
