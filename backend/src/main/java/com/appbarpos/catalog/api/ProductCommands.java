@@ -21,7 +21,13 @@ public final class ProductCommands {
     public record Status(String operationId, Integer expectedVersion, Boolean active) { }
     public record Delete(String operationId, Integer expectedVersion) { }
     public record Restock(String operationId, Integer expectedVersion, java.math.BigDecimal quantity) { }
-    public record SaleLine(String productId, Integer expectedVersion, java.math.BigDecimal quantity) { }
+    public record SaleLine(String productId, Integer expectedVersion, java.math.BigDecimal quantity,
+                           String lineId, Boolean hasFruit, String beverageId, Integer beverageVersion,
+                           Long unitPriceMinor) {
+        public SaleLine(String productId, Integer expectedVersion, java.math.BigDecimal quantity) {
+            this(productId, expectedVersion, quantity, null, null, null, null, null);
+        }
+    }
     public record Checkout(String operationId, java.util.List<SaleLine> lines, String paymentMethod,
                            String accountName, String accountId, Integer accountVersion) {
         public Checkout(String operationId, java.util.List<SaleLine> lines) {
