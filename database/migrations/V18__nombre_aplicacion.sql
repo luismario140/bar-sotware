@@ -1,0 +1,1 @@
+ALTER TABLE appearance ADD COLUMN app_name TEXT NOT NULL DEFAULT 'AppBarPOS';
