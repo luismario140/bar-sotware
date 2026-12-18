@@ -1,9 +1,16 @@
 async function runCatalogSmoke(window, backend, helpers) {
   const { evaluate, waitFor, fill, submit } = helpers
-  await waitFor("document.querySelectorAll('.inventory-group').length === 8")
+  const assert = require('node:assert/strict')
+  assert.deepEqual((await backend.catalog('categories')).body, ['Bebidas sin alcohol - energizantes', 'Cervezas', 'Micheladas'])
+  assert.deepEqual((await backend.catalog('list')).body, [])
+  for (const name of ['Aguardientes', 'Rones', 'Tequilas', 'Whiskies', 'Cócteles', 'Bebidas preparadas mezclas']) {
+    if (!(await backend.catalog('createCategory', { name })).ok) throw new Error('No se pudo crear la categoría de prueba.')
+  }
+  await evaluate("document.querySelector('.catalog-heading .secondary-button').click()")
+  await waitFor("document.querySelectorAll('.inventory-group').length === 9")
   await evaluate("document.getElementById('new-product').click()")
   await waitFor("document.getElementById('product-name')")
-  if (await evaluate("!document.getElementById('product-category').required || document.getElementById('product-category').options.length !== 9 || document.getElementById('product-category').value !== ''")) throw new Error('Las ocho categorias no son obligatorias.')
+  if (await evaluate("!document.getElementById('product-category').required || document.getElementById('product-category').options.length !== 10 || document.getElementById('product-category').value !== ''")) throw new Error('Las categorías no son obligatorias.')
   await fill('product-name', 'Producto propio de prueba')
   await fill('product-category', 'Cervezas')
   await fill('product-unit', '6500,50')
@@ -246,15 +253,15 @@ async function runCatalogSmoke(window, backend, helpers) {
     exportProduct = created.body.lines[0].product
   }
   await evaluate("document.getElementById('sales-navigation').click()")
-  await waitFor("document.querySelectorAll('[data-history-sale]').length === 4 && document.querySelector('.sales-pagination').textContent.includes('Página 1 de 5')")
+  await waitFor("document.querySelectorAll('[data-history-sale]').length === 4 && document.querySelector('.sales-pagination').textContent.includes('Página 1')")
   const displayedIds = new Set(await evaluate("Array.from(document.querySelectorAll('[data-history-sale]'), element => element.dataset.historySale)"))
   for (let page = 2; page <= 5; page++) {
     const firstId = await evaluate("document.querySelector('[data-history-sale]').dataset.historySale")
     await evaluate("document.querySelector('.sales-pagination button:last-child').click()")
-    await waitFor("document.querySelector('.sales-pagination').textContent.includes('Página " + page + " de 5') && document.querySelectorAll('[data-history-sale]').length === 4 && !document.querySelector('.sales-pagination button').disabled && document.querySelector('[data-history-sale]').dataset.historySale !== " + JSON.stringify(firstId))
+    await waitFor("document.querySelector('.sales-pagination').textContent.includes('Página " + page + "') && document.querySelectorAll('[data-history-sale]').length === 4 && !document.querySelector('.sales-pagination button').disabled && document.querySelector('[data-history-sale]').dataset.historySale !== " + JSON.stringify(firstId))
     for (const historyId of await evaluate("Array.from(document.querySelectorAll('[data-history-sale]'), element => element.dataset.historySale)")) displayedIds.add(historyId)
   }
-  if (displayedIds.size !== 20 || await evaluate("!document.querySelector('.sales-pagination button:last-child').disabled")) throw new Error('El historial no se limita a cinco paginas distintas de cuatro ventas.')
+  if (displayedIds.size !== 20 || await evaluate("document.querySelector('.sales-pagination button:last-child').disabled")) throw new Error('El historial debe permitir consultar ventas anteriores a las primeras veinte.')
   const exportPath = require('node:path').join(process.env.APPBARPOS_DATA_DIR, 'ventas-prueba.xlsx')
   const download = new Promise((resolve, reject) => {
     const session = window.webContents.session
